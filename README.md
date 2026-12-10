@@ -153,7 +153,7 @@ For digital processing, storage, transmission, and interoperability, DIGIPIN sha
 
 ### Prerequisites
 
-- Node.js (v14 or higher)
+- Node.js (v18 or higher)
 - npm (v6 or higher)
 
 ### Getting Started
@@ -244,6 +244,34 @@ Access the Swagger UI documentation at:
 ```
 http://localhost:5000/api-docs
 ```
+
+---
+
+## 🪟 Windows IIS Deployment
+
+The repository includes `http/web.config` with an IIS reverse-proxy rule for
+`http://127.0.0.1:15001`. Install the IIS URL Rewrite module and enable ARR
+proxying, then make sure this `web.config` is in the IIS site's physical root.
+The DNS binding for `digipin.hybrsoft.com` should point to that IIS site.
+
+From an elevated PowerShell window in the deployed project directory, install
+Node.js 18 or later and run:
+
+```powershell
+.\install-windows-service.ps1
+```
+
+The script installs production dependencies with `npm ci`, registers the
+`DigipinApi` Windows service using the bundled NSSM executable, sets the service
+to start automatically, and configures it to listen on port `15001`. It also
+checks the local Swagger endpoint after startup. Re-running the script updates
+the existing NSSM service configuration. Use `-NodeExePath` if Node.js is not
+on the elevated session's PATH, or `-SkipDependencyInstall` if dependencies
+have already been installed.
+
+Service output is written to the project's `logs` directory. Check those logs
+and the Windows Service Control Manager if startup or the local health check
+fails. This script does not configure IIS bindings, URL Rewrite, ARR, or DNS.
 
 ---
  
