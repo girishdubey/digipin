@@ -1,5 +1,7 @@
 [CmdletBinding()]
 param(
+    [ValidateSet('Install', 'Uninstall', 'Restart')]
+    [string]$Action = 'Install',
     [string]$ServiceName = 'DigipinApi',
     [string]$NodeExePath,
     [switch]$SkipDependencyInstall
@@ -20,6 +22,80 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this script from an elevated PowerShell window (Run as administrator).'
+}
+
+function Test-DigipinHealth {
+    $healthUri = 'http://127.0.0.1:15001/api-docs'
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        try {
+            $response = Invoke-WebRequest -Uri $healthUri -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+            if ($response.StatusCode -eq 200) {
+                return $true
+            }
+        }
+        catch {
+            Start-Sleep -Seconds 1
+        }
+    }
+
+    return $false
+}
+
+$nssmDirectory = if ([Environment]::Is64BitOperatingSystem) {
+    'win64'
+}
+else {
+    'win32'
+}
+$bundledNssmPath = Join-Path $projectRoot "nssm-2.24\nssm-2.24\$nssmDirectory\nssm.exe"
+
+if ($Action -ne 'Install') {
+    $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $existingService) {
+        if ($Action -eq 'Uninstall') {
+            Write-Host "Service '$ServiceName' is not installed."
+            return
+        }
+        throw "Cannot restart '$ServiceName': the service is not installed."
+    }
+
+    $serviceRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+    $serviceImagePath = (Get-ItemProperty -LiteralPath $serviceRegistryPath -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+    if ($serviceImagePath -notmatch '(?i)nssm\.exe') {
+        throw "Service '$ServiceName' is not managed by NSSM; refusing to $($Action.ToLowerInvariant()) it."
+    }
+
+    if ($Action -eq 'Restart') {
+        if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') {
+            Stop-Service -Name $ServiceName -ErrorAction Stop
+            (Get-Service -Name $ServiceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+        }
+        Start-Service -Name $ServiceName -ErrorAction Stop
+        (Get-Service -Name $ServiceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+
+        if (-not (Test-DigipinHealth)) {
+            throw 'Service restarted, but the health check failed at http://127.0.0.1:15001/api-docs.'
+        }
+
+        Write-Host "Service '$ServiceName' restarted and passed its health check."
+        return
+    }
+
+    if ($existingService.Status -ne 'Stopped') {
+        Stop-Service -Name $ServiceName -ErrorAction Stop
+        (Get-Service -Name $ServiceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    }
+
+    & "$env:SystemRoot\System32\sc.exe" delete $ServiceName
+    if ($LASTEXITCODE -ne 0) {
+        throw "Windows failed to uninstall service '$ServiceName' (exit code $LASTEXITCODE)."
+    }
+
+    for ($attempt = 0; $attempt -lt 30 -and (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue); $attempt++) {
+        Start-Sleep -Seconds 1
+    }
+    Write-Host "Service '$ServiceName' uninstalled. Application files and logs were left in place."
+    return
 }
 
 if (-not (Test-Path -LiteralPath $serverScript -PathType Leaf) -or
@@ -85,13 +161,7 @@ if (-not $SkipDependencyInstall) {
     }
 }
 
-$nssmDirectory = if ([Environment]::Is64BitOperatingSystem) {
-    'win64'
-}
-else {
-    'win32'
-}
-$nssmPath = Join-Path $projectRoot "nssm-2.24\nssm-2.24\$nssmDirectory\nssm.exe"
+$nssmPath = $bundledNssmPath
 while (-not (Test-Path -LiteralPath $nssmPath -PathType Leaf)) {
     Write-Host "NSSM executable not found: $nssmPath"
     $nssmPath = (Read-Host 'Enter the full path to nssm.exe').Trim().Trim('"')
@@ -143,25 +213,10 @@ Invoke-Nssm -Arguments @('set', $ServiceName, 'Description', 'DIGIPIN API servic
 Invoke-Nssm -Arguments @('set', $ServiceName, 'Start', 'SERVICE_AUTO_START')
 Invoke-Nssm -Arguments @('start', $ServiceName)
 
-$healthUri = 'http://127.0.0.1:15001/api-docs'
-$healthy = $false
-for ($attempt = 0; $attempt -lt 30; $attempt++) {
-    try {
-        $response = Invoke-WebRequest -Uri $healthUri -UseBasicParsing -TimeoutSec 3
-        if ($response.StatusCode -eq 200) {
-            $healthy = $true
-            break
-        }
-    }
-    catch {
-        Start-Sleep -Seconds 1
-    }
+if (-not (Test-DigipinHealth)) {
+    throw 'The service did not respond successfully at http://127.0.0.1:15001/api-docs. Check the service logs.'
 }
 
-if (-not $healthy) {
-    throw "The service did not respond successfully at $healthUri. Check $stderrLog and $stdoutLog."
-}
-
-Write-Host "DIGIPIN API service '$ServiceName' is installed and responding at $healthUri."
+Write-Host "DIGIPIN API service '$ServiceName' is installed and responding at http://127.0.0.1:15001/api-docs."
 Write-Host "IIS can proxy digipin.hybrsoft.com to http://127.0.0.1:15001."
 Write-Host "Service logs: $logDirectory"

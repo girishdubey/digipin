@@ -269,6 +269,16 @@ the existing NSSM service configuration. Use `-NodeExePath` if Node.js is not
 on the elevated session's PATH, or `-SkipDependencyInstall` if dependencies
 have already been installed.
 
+Manage the service later from an elevated PowerShell window:
+
+```powershell
+.\install-windows-service.ps1 -Action Restart
+.\install-windows-service.ps1 -Action Uninstall
+```
+
+`Restart` starts the service if stopped and verifies its local health endpoint.
+`Uninstall` removes only the Windows service; project files and logs are kept.
+
 Service output is written to the project's `logs` directory. Check those logs
 and the Windows Service Control Manager if startup or the local health check
 fails. This script does not configure IIS bindings, URL Rewrite, ARR, or DNS.
